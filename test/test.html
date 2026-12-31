@@ -1,0 +1,50 @@
+<!DOCTYPE html><meta charset="utf-8"><title>tests</title>
+<script type="module">
+import { cropBox, outputSize, isHeic, decode, render, MAX_BYTES } from '../photo.js';
+const results = [];
+const check = (name, ok, info = '') => results.push({ name, ok: !!ok, info: String(info) });
+const fetchFile = async (u, n = 'x') => new File([await (await fetch(u)).blob()], n);
+const pixel = async (blob, fx, fy) => {
+  const b = await createImageBitmap(blob), c = new OffscreenCanvas(b.width, b.height), x = c.getContext('2d');
+  x.drawImage(b, 0, 0); return [...x.getImageData(Math.floor(b.width * fx), Math.floor(b.height * fy), 1, 1).data].slice(0, 3);
+};
+const near = (a, b) => a.every((v, i) => Math.abs(v - b[i]) < 40);
+async function step(name, fn) { try { await fn(); } catch (e) { check(name, false, e.stack || e); } }
+
+await step('geometry', () => {
+  let bad = 0, n = 0;
+  for (let w = 1; w <= 5000; w += 37) for (let h = 1; h <= 5000; h += 41) for (const p of [0, .5, 1]) {
+    const b = cropBox(w, h, p), o = outputSize(b.w); n++;
+    if (b.x < -1e-6 || b.y < -1e-6 || b.x + b.w > w + 1e-6 || b.y + b.h > h + 1e-6 || Math.abs(b.w * 3 - b.h * 2) > 1e-6 || o.w * 3 !== o.h * 2 || o.w > 2400) bad++;
+  }
+  check(`crop stays inside the photo and is exactly 2:3 (${n} sizes)`, bad === 0, bad);
+});
+for (const f of ['landscape.jpg', 'portrait.jpg', 'tall.png', 'transparent.png', 'tiny.png', 'noise.jpg']) await step(f, async () => {
+  const bmp = await decode(await fetchFile('gen/' + f)), r = await render(bmp), back = await createImageBitmap(r.blob);
+  check(`${f}: ${bmp.width}x${bmp.height} becomes 4:6 under 2 MB`, back.width * 3 === back.height * 2 && r.blob.size < MAX_BYTES && r.blob.type === 'image/jpeg', `${back.width}x${back.height} ${r.blob.size} bytes q${r.quality}`);
+});
+await step('sideways', async () => {
+  const f = await fetchFile('gen/sideways.jpg'), b = await decode(f), r = await render(b);
+  check('sideways JPEG (EXIF 6) is turned upright', b.width < b.height && near(await pixel(r.blob, .5, .1), [255, 0, 0]) && near(await pixel(r.blob, .5, .9), [0, 0, 255]), `${b.width}x${b.height}`);
+});
+await step('position', async () => {
+  const b = await decode(await fetchFile('gen/landscape.jpg'));
+  check('slider moves the crop from left to right', near(await pixel((await render(b, { pos: 0 })).blob, .1, .5), [255, 0, 0]) && near(await pixel((await render(b, { pos: 1 })).blob, .9, .5), [0, 0, 255]));
+});
+await step('transparent', async () => check('transparent areas become white', near(await pixel((await render(await decode(await fetchFile('gen/transparent.png')))).blob, .5, .5), [255, 255, 255])));
+await step('small limit', async () => {
+  const r = await render(await decode(await fetchFile('gen/noise.jpg')), { maxBytes: 200000 });
+  check('falls back to a smaller size when quality is not enough', r.blob.size < 200000 && r.width * 3 === r.height * 2, `${r.width}x${r.height} ${r.blob.size}`);
+});
+for (const [n, f] of [['text file named .jpg', new File(['hello'], 'a.jpg', { type: 'image/jpeg' })], ['empty file', new File([], 'a.jpg')], ['broken HEIC', new File([new Uint8Array([0, 0, 0, 24, ...new TextEncoder().encode('ftypheic0000mif1heic'), 1, 2, 3])], 'a.heic')]]) {
+  let msg = ''; try { await decode(f); } catch (e) { msg = e.message; }
+  check(`${n} gives a clear message`, /empty|could not be read/.test(msg), msg);
+}
+await step('real HEIC', async () => {
+  const f = await fetchFile('https://cdn.jsdelivr.net/gh/strukturag/libheif@v1.19.5/examples/example.heic', 'IMG_0001.jpg');
+  const t = performance.now(), b = await decode(f), r = await render(b);
+  check('real HEIC file, wrongly named .jpg', await isHeic(f) && r.width * 3 === r.height * 2 && r.blob.size < MAX_BYTES, `${f.size} bytes ${b.width}x${b.height} -> ${r.width}x${r.height} ${r.blob.size} bytes, ${Math.round(performance.now() - t)} ms`);
+});
+await fetch('/done', { method: 'POST', body: JSON.stringify(results) });
+document.body.textContent = JSON.stringify(results, null, 1);
+</script>

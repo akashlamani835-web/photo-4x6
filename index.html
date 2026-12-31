@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>4:6 photo maker</title>
+<link rel="icon" href="data:,">
+<style>
+  :root { color-scheme: light dark; --line: #8886; --accent: #1f6feb; }
+  * { box-sizing: border-box; }
+  body { font: 16px/1.5 system-ui, sans-serif; max-width: 30rem; margin: 0 auto; padding: 2rem 1rem; }
+  h1 { font-size: 1.5rem; margin: 0 0 .25rem; }
+  .drop { display: block; border: 2px dashed var(--line); border-radius: 12px; padding: 2rem 1rem; text-align: center; margin: 1.5rem 0; cursor: pointer; }
+  .drop.over, .drop:focus-within { border-color: var(--accent); }
+  .drop input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+  img { display: block; width: 100%; max-width: 16rem; margin: 0 auto 1rem; aspect-ratio: 2 / 3; border-radius: 6px; }
+  input[type=range] { width: 100%; accent-color: var(--accent); }
+  a.button { display: block; text-align: center; background: var(--accent); color: #fff; padding: .8rem; border-radius: 8px; text-decoration: none; font-weight: 600; margin-top: 1rem; }
+  .error { color: #d1242f; }
+  .small { font-size: .875rem; opacity: .8; }
+</style>
+</head>
+<body>
+<h1>4:6 photo maker</h1>
+<p>Crops any photo to 4:6 portrait and keeps it under 2 MB.</p>
+<label class="drop" id="drop">
+  <input type="file" id="file" accept="image/*,.heic,.heif">
+  <strong>Choose a photo</strong> or drop one here<br>
+  <span class="small">JPG, PNG, WebP or iPhone HEIC, up to 50 MB</span>
+</label>
+<p id="status" role="status" aria-live="polite"></p>
+<section id="result" hidden>
+  <img id="preview" alt="Cropped photo">
+  <label id="moveLabel">Move the crop
+    <input type="range" id="pos" min="0" max="100" value="50">
+  </label>
+  <a class="button" id="download">Download</a>
+</section>
+<p class="small">Your photo stays on this device. Nothing is uploaded.</p>
+<script type="module">
+import { decode, render, cropBox } from './photo.js';
+const $ = id => document.getElementById(id);
+let bitmap = null, name = 'photo', url = null, job = 0;
+
+function say(text, error = false) { $('status').textContent = text; $('status').className = error ? 'error' : ''; }
+
+async function open(file) {
+  if (!file) return;
+  const mine = ++job;                    // a newer photo always wins over an older, slower one
+  $('result').hidden = true;
+  say('Reading the photo…');
+  try {
+    const next = await decode(file);
+    if (mine !== job) return next.close();
+    bitmap?.close();
+    bitmap = next;
+    name = file.name.replace(/\.[^.]*$/, '') || 'photo';
+    $('pos').value = 50;
+    const box = cropBox(bitmap.width, bitmap.height);
+    $('moveLabel').hidden = bitmap.width - box.w < 1 && bitmap.height - box.h < 1;
+    await draw();
+  } catch (e) { if (mine === job) say(e.message, true); }
+}
+
+async function draw() {
+  const mine = ++job;
+  try {
+    const out = await render(bitmap, { pos: $('pos').value / 100 });
+    if (mine !== job) return;
+    if (url) URL.revokeObjectURL(url);
+    url = URL.createObjectURL(out.blob);
+    $('preview').src = $('download').href = url;
+    $('download').download = `${name}-4x6.jpg`;
+    $('result').hidden = false;
+    say(`Ready: ${out.width} × ${out.height}, ${(out.blob.size / 1e6).toFixed(2)} MB`);
+  } catch (e) { if (mine === job) say(e.message, true); }
+}
+
+$('file').onchange = e => { open(e.target.files[0]); e.target.value = ''; };
+$('pos').onchange = draw;
+addEventListener('dragover', e => { e.preventDefault(); $('drop').classList.add('over'); });
+addEventListener('dragleave', () => $('drop').classList.remove('over'));
+addEventListener('drop', e => { e.preventDefault(); $('drop').classList.remove('over'); open(e.dataTransfer.files[0]); });
+</script>
+</body>
+</html>
